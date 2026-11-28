@@ -153,7 +153,7 @@ type tlsListener struct {
 }
 
 // TLSListener creates a Listener for TLS proxy server.
-func TLSListener(addr string, config *tls.Config) (Listener, error) {
+func TLSListener(addr string, config *tls.Config, keepEanble bool) (Listener, error) {
 	if config == nil {
 		config = DefaultTLSConfig
 	}
@@ -162,7 +162,8 @@ func TLSListener(addr string, config *tls.Config) (Listener, error) {
 		return nil, err
 	}
 
-	ln = tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config)
+	//ln = tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config)
+	ln = tls.NewListener(&customKeepAliveListener{Listener: ln, keepAlive: keepEanble}, config)
 	return &tlsListener{ln}, nil
 }
 
@@ -173,7 +174,7 @@ type mtlsListener struct {
 }
 
 // MTLSListener creates a Listener for multiplex-TLS proxy server.
-func MTLSListener(addr string, config *tls.Config) (Listener, error) {
+func MTLSListener(addr string, config *tls.Config, keepEanble bool) (Listener, error) {
 	if config == nil {
 		config = DefaultTLSConfig
 	}
@@ -183,7 +184,8 @@ func MTLSListener(addr string, config *tls.Config) (Listener, error) {
 	}
 
 	l := &mtlsListener{
-		ln:       tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config),
+		ln: tls.NewListener(&customKeepAliveListener{Listener: ln, keepAlive: keepEanble}, config),
+		//ln:       tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config),
 		connChan: make(chan net.Conn, 1024),
 		errChan:  make(chan error, 1),
 	}

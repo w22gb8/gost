@@ -81,13 +81,26 @@ type Transporter interface {
 
 // DialOptions describes the options for Transporter.Dial.
 type DialOptions struct {
-	Timeout time.Duration
-	Chain   *Chain
-	Host    string
+	Timeout   time.Duration
+	Chain     *Chain
+	Host      string
+	KeepAlive bool
+	Interface string
+	LocalAddr string
+	Mark      int
 }
 
 // DialOption allows a common way to set DialOptions.
 type DialOption func(opts *DialOptions)
+
+func KeepAliveDialOption(KeepAlive bool, Interface string, LocalAddr string, Mark int) DialOption {
+	return func(opts *DialOptions) {
+		opts.KeepAlive = KeepAlive
+		opts.Interface = Interface
+		opts.LocalAddr = LocalAddr
+		opts.Mark = Mark
+	}
+}
 
 // TimeoutDialOption specifies the timeout used by Transporter.Dial
 func TimeoutDialOption(timeout time.Duration) DialOption {

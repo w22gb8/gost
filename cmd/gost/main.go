@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"time"
 
 	_ "net/http/pprof"
 
@@ -25,17 +26,28 @@ var (
 func init() {
 	gost.SetLogger(&gost.LogLogger{})
 
+	// 避免高并发下布隆过滤器槽位满后误判合法连接导致 EOF
+	os.Setenv("SHADOWSOCKS_SF_CAPACITY", "0")
+
 	var (
 		printVersion bool
 	)
 
 	flag.Var(&baseCfg.route.ChainNodes, "F", "forward address, can make a forward chain")
-	flag.Var(&baseCfg.route.ServeNodes, "L", "listen address, can listen on multiple ports (required)")
+	flag.Var(&baseCfg.route.ServeNodes, "L", "listen address, can listen on multiple ports (required) (-L socks5://127.0.0.1:1080?&mark=10&keepalive=0&interface=eth0&localaddr=127.0.0.1)")
+	//flag.Var(&baseCfg.route.ServeNodes, "L", "listen address, can listen on multiple ports (required)")
 	flag.IntVar(&baseCfg.route.Mark, "M", 0, "Specify out connection mark")
 	flag.StringVar(&configureFile, "C", "", "configure file")
 	flag.StringVar(&baseCfg.route.Interface, "I", "", "Interface to bind")
 	flag.BoolVar(&baseCfg.Debug, "D", false, "enable debug log")
 	flag.BoolVar(&printVersion, "V", false, "print version")
+	flag.BoolVar(&gost.Logstd, "log", false, "print logs to stdout")
+	flag.DurationVar(&gost.IdleTimeout, "idle-timeout", 300*time.Second, "idle timeout for client-target connections")
+	flag.DurationVar(&gost.CloseTimeout, "close-timeout", 5*time.Second, "wait time for half-closed connections before forcing close")
+	flag.DurationVar(&gost.RefreshInterval, "refresh-interval", 5*time.Second, "interval to refresh read/write deadlines")
+	flag.IntVar(&gost.KeepIdle, "keep-idle", 30, "TCP keepalive idle time before first probe (seconds)")
+	flag.IntVar(&gost.KeepCnt, "keep-cnt", 6, "maximum failed TCP keepalive probes before closing")
+	flag.IntVar(&gost.KeepIntvl, "keep-intvl", 30, "interval between TCP keepalive probes (seconds)")
 	if pprofEnabled {
 		flag.StringVar(&pprofAddr, "P", ":6060", "profiling HTTP server address")
 	}
@@ -96,6 +108,7 @@ func main() {
 
 func start() error {
 	gost.Debug = baseCfg.Debug
+	//gost.SetLoggerOutput()
 
 	var routers []router
 	rts, err := baseCfg.route.GenRouters()

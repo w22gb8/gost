@@ -469,7 +469,8 @@ func (h *http2Handler) roundTrip(w http.ResponseWriter, r *http.Request) {
 		}
 
 		log.Logf("[http2] %s <-> %s", r.RemoteAddr, host)
-		transport(&readWriter{r: r.Body, w: flushWriter{w}}, cc)
+		//transport(&readWriter{r: r.Body, w: flushWriter{w}}, cc)
+		transport(newHTTP2ReadWriter(r.Body, w), cc)
 		log.Logf("[http2] %s >-< %s", r.RemoteAddr, host)
 		return
 	}
@@ -591,7 +592,7 @@ type http2Listener struct {
 }
 
 // HTTP2Listener creates a Listener for HTTP2 proxy server.
-func HTTP2Listener(addr string, config *tls.Config) (Listener, error) {
+func HTTP2Listener(addr string, config *tls.Config, keepEnalbe bool) (Listener, error) {
 	l := &http2Listener{
 		connChan: make(chan *http2ServerConn, 1024),
 		errChan:  make(chan error, 1),
@@ -615,7 +616,8 @@ func HTTP2Listener(addr string, config *tls.Config) (Listener, error) {
 	}
 	l.addr = ln.Addr()
 
-	ln = tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config)
+	ln = tls.NewListener(&customKeepAliveListener{Listener: ln, keepAlive: keepEnalbe}, config)
+	//ln = tls.NewListener(tcpKeepAliveListener{ln.(*net.TCPListener)}, config)
 	go func() {
 		err := server.Serve(ln)
 		if err != nil {
@@ -678,7 +680,7 @@ type h2Listener struct {
 }
 
 // H2Listener creates a Listener for HTTP2 h2 tunnel server.
-func H2Listener(addr string, config *tls.Config, path string) (Listener, error) {
+func H2Listener(addr string, config *tls.Config, path string, keepEnalbe bool) (Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -688,7 +690,8 @@ func H2Listener(addr string, config *tls.Config, path string) (Listener, error) 
 	}
 
 	l := &h2Listener{
-		Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
+		Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnalbe},
+		//Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
 		server: &http2.Server{
 			// MaxConcurrentStreams:         1000,
 			PermitProhibitedCipherSuites: true,
@@ -705,14 +708,15 @@ func H2Listener(addr string, config *tls.Config, path string) (Listener, error) 
 }
 
 // H2CListener creates a Listener for HTTP2 h2c tunnel server.
-func H2CListener(addr string, path string) (Listener, error) {
+func H2CListener(addr string, path string, keepEnalbe bool) (Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	l := &h2Listener{
-		Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
-		server:   &http2.Server{
+		Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnalbe},
+		//Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
+		server: &http2.Server{
 			// MaxConcurrentStreams:         1000,
 		},
 		path:     path,
@@ -835,6 +839,13 @@ type http2Conn struct {
 	closed     chan struct{}
 }
 
+func (c *http2Conn) CloseWrite() error {
+	if pw, ok := c.w.(*io.PipeWriter); ok {
+		return pw.Close()
+	}
+	return fmt.Errorf("%T does not support CloseWrite", c.w)
+}
+
 func (c *http2Conn) Read(b []byte) (n int, err error) {
 	return c.r.Read(b)
 }
@@ -945,24 +956,71 @@ type flushWriter struct {
 }
 
 func (fw flushWriter) Write(p []byte) (n int, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, ok := r.(string); ok {
-				err = errors.New(s)
-				log.Log("[http2]", err)
-				return
-			}
-			err = r.(error)
-		}
-	}()
+	//defer func() {
+	//	if r := recover(); r != nil {
+	//		if s, ok := r.(string); ok {
+	//			err = errors.New(s)
+	//			log.Log("[http2]", err)
+	//			return
+	//		}
+	//		err = r.(error)
+	//	}
+	//}()
 
 	n, err = fw.w.Write(p)
+
 	if err != nil {
-		// log.Log("flush writer:", err)
 		return
 	}
-	if f, ok := fw.w.(http.Flusher); ok {
-		f.Flush()
+
+	if n > 0 {
+		if f, ok := fw.w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+
+	if n != len(p) {
+		err = io.ErrShortWrite
 	}
 	return
+}
+
+// http2ReadWriter 匿名导出所有成员的能力，io.reader包含read，flushwriter有定义writer，在写入的时候可自动flush（内部调用无需定义导出）
+// 同时有导出*http.ResponseController的设置读写超时，后续用newIdleRW把这些能力包装在一块，无closewrite能力
+type http2ReadWriter struct {
+	io.Reader
+	flushWriter
+	*http.ResponseController
+	closer io.Closer
+}
+
+func newHTTP2ReadWriter(r io.Reader, w http.ResponseWriter) *http2ReadWriter {
+	rc, ok := r.(io.Closer)
+	if !ok && Debug {
+		log.Logf("reader does not support Close %T", r)
+	}
+
+	return &http2ReadWriter{
+		Reader:             r,
+		flushWriter:        flushWriter{w: w},
+		ResponseController: http.NewResponseController(w),
+		closer:             rc,
+	}
+}
+
+func (h *http2ReadWriter) Close() error {
+	h.SetReadDeadline(time.Now().Add(-time.Second))
+	err := h.SetWriteDeadline(time.Now().Add(-time.Second))
+	if Debug {
+		if err != nil {
+			log.Logf("http2ReadWriter closer set writedeadline failed: %v", err)
+		} else {
+			log.Logf("http2ReadWriter closer set writedeadline sus: %T", h.ResponseController)
+		}
+	}
+
+	if h.closer != nil {
+		return h.closer.Close()
+	}
+	return fmt.Errorf("http2ReadWriter does not support Close")
 }

@@ -286,12 +286,23 @@ func parseChainNode(ns string) (nodes []gost.Node, err error) {
 	node.DialOptions = append(node.DialOptions,
 		gost.TimeoutDialOption(timeout),
 		gost.HostDialOption(host),
+		// 没有-F使用chain.go内dial建立连接,连接参数使用-L指定
+		// 当有-F时到第一个-F使用tcp.go内dial建立连接,使用下面方法传递参数,参数使用-F指定
+		gost.KeepAliveDialOption(node.GetBoolOrDefault("keepalive", true), node.Get("interface"), node.Get("localaddr"), node.GetInt("mark")),
 	)
+
+	// nodelay选项只在ss local生效，locl收到请求后就回应成功等待客户端真实发送数据后再合并转发给ss服务器
+	if gost.Debug {
+		log.Logf("ss nodelay: %v, url: %v", node.GetBoolOrDefault("nodelay", true), node.GetBool("nodelay"))
+	}
 
 	node.ConnectOptions = []gost.ConnectOption{
 		gost.UserAgentConnectOption(node.Get("agent")),
-		gost.NoTLSConnectOption(node.GetBool("notls")),
-		gost.NoDelayConnectOption(node.GetBool("nodelay")),
+		//gost.NoTLSConnectOption(node.GetBool("notls")),
+		//gost.NoDelayConnectOption(node.GetBool("nodelay")),
+		// 默认gost之间sokcs5连接使得加密,禁用
+		gost.NoTLSConnectOption(node.GetBoolOrDefault("notls", true)),
+		gost.NoDelayConnectOption(node.GetBoolOrDefault("nodelay", true)),
 	}
 
 	sshConfig := &gost.SSHConfig{}
@@ -346,7 +357,8 @@ func parseChainNode(ns string) (nodes []gost.Node, err error) {
 }
 
 func (r *route) GenRouters() ([]router, error) {
-	chain, err := r.parseChain()
+	//chain, err := r.parseChain()
+	baseChain, err := r.parseChain()
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +369,22 @@ func (r *route) GenRouters() ([]router, error) {
 		node, err := gost.ParseNode(ns)
 		if err != nil {
 			return nil, err
+		}
+
+		chain := baseChain.Clone()
+		chain.KeepAlive = node.GetBoolOrDefault("keepalive", true)
+		chain.LocalAddr = node.Get("localaddr")
+		if chain.Interface == "" {
+			ifname := node.Get("interface")
+			if ifname != "" {
+				chain.Interface = ifname
+			}
+		}
+		if chain.Mark < 1 {
+			mark := node.GetInt("mark")
+			if mark > 0 {
+				chain.Mark = mark
+			}
 		}
 
 		if auth := node.Get("auth"); auth != "" && node.User == nil {
@@ -410,19 +438,21 @@ func (r *route) GenRouters() ([]router, error) {
 		}
 
 		var ln gost.Listener
+		keepEnable := node.GetBoolOrDefault("keepalive", true)
+
 		switch node.Transport {
 		case "tls":
-			ln, err = gost.TLSListener(node.Addr, tlsCfg)
+			ln, err = gost.TLSListener(node.Addr, tlsCfg, keepEnable)
 		case "mtls":
-			ln, err = gost.MTLSListener(node.Addr, tlsCfg)
+			ln, err = gost.MTLSListener(node.Addr, tlsCfg, keepEnable)
 		case "ws":
-			ln, err = gost.WSListener(node.Addr, wsOpts)
+			ln, err = gost.WSListener(node.Addr, wsOpts, keepEnable)
 		case "mws":
-			ln, err = gost.MWSListener(node.Addr, wsOpts)
+			ln, err = gost.MWSListener(node.Addr, wsOpts, keepEnable)
 		case "wss":
-			ln, err = gost.WSSListener(node.Addr, tlsCfg, wsOpts)
+			ln, err = gost.WSSListener(node.Addr, tlsCfg, wsOpts, keepEnable)
 		case "mwss":
-			ln, err = gost.MWSSListener(node.Addr, tlsCfg, wsOpts)
+			ln, err = gost.MWSSListener(node.Addr, tlsCfg, wsOpts, keepEnable)
 		case "kcp":
 			config, er := parseKCPConfig(node.Get("c"))
 			if er != nil {
@@ -456,9 +486,10 @@ func (r *route) GenRouters() ([]router, error) {
 				config.AuthorizedKeys = keys
 			}
 			if node.Protocol == "forward" {
-				ln, err = gost.TCPListener(node.Addr)
+				ln, err = gost.TCPListener(node.Addr, gost.KeepAliveListenerOption(keepEnable))
+				//ln, err = gost.TCPListener(node.Addr)
 			} else {
-				ln, err = gost.SSHTunnelListener(node.Addr, config)
+				ln, err = gost.SSHTunnelListener(node.Addr, config, keepEnable)
 			}
 		case "quic":
 			config := &gost.QUICConfig{
@@ -480,18 +511,19 @@ func (r *route) GenRouters() ([]router, error) {
 
 			ln, err = gost.QUICListener(node.Addr, config)
 		case "http2":
-			ln, err = gost.HTTP2Listener(node.Addr, tlsCfg)
+			ln, err = gost.HTTP2Listener(node.Addr, tlsCfg, keepEnable)
 		case "h2":
-			ln, err = gost.H2Listener(node.Addr, tlsCfg, node.Get("path"))
+			ln, err = gost.H2Listener(node.Addr, tlsCfg, node.Get("path"), keepEnable)
 		case "h2c":
-			ln, err = gost.H2CListener(node.Addr, node.Get("path"))
+			ln, err = gost.H2CListener(node.Addr, node.Get("path"), keepEnable)
 		case "tcp":
 			// Directly use SSH port forwarding if the last chain node is forward+ssh
 			if chain.LastNode().Protocol == "forward" && chain.LastNode().Transport == "ssh" {
 				chain.Nodes()[len(chain.Nodes())-1].Client.Connector = gost.SSHDirectForwardConnector()
 				chain.Nodes()[len(chain.Nodes())-1].Client.Transporter = gost.SSHForwardTransporter()
 			}
-			ln, err = gost.TCPListener(node.Addr)
+			//ln, err = gost.TCPListener(node.Addr)
+			ln, err = gost.TCPListener(node.Addr, gost.KeepAliveListenerOption(keepEnable))
 		case "vsock":
 			ln, err = gost.VSOCKListener(node.Addr)
 		case "udp":
@@ -519,11 +551,11 @@ func (r *route) GenRouters() ([]router, error) {
 			if err = gost.Obfs4Init(node, true); err != nil {
 				return nil, err
 			}
-			ln, err = gost.Obfs4Listener(node.Addr)
+			ln, err = gost.Obfs4Listener(node.Addr, keepEnable)
 		case "ohttp":
-			ln, err = gost.ObfsHTTPListener(node.Addr)
+			ln, err = gost.ObfsHTTPListener(node.Addr, keepEnable)
 		case "otls":
-			ln, err = gost.ObfsTLSListener(node.Addr)
+			ln, err = gost.ObfsTLSListener(node.Addr, keepEnable)
 		case "tun":
 			cfg := gost.TunConfig{
 				Name:    node.Get("name"),
@@ -567,7 +599,8 @@ func (r *route) GenRouters() ([]router, error) {
 				QueueSize: node.GetInt("queue"),
 			})
 		default:
-			ln, err = gost.TCPListener(node.Addr)
+			//ln, err = gost.TCPListener(node.Addr)
+			ln, err = gost.TCPListener(node.Addr, gost.KeepAliveListenerOption(keepEnable))
 		}
 		if err != nil {
 			return nil, err

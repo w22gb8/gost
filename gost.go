@@ -51,6 +51,13 @@ var (
 )
 
 var (
+	KeepIntvl       int
+	KeepIdle        int
+	KeepCnt         int
+	Logstd          bool
+	RefreshInterval = 5 * time.Second
+	CloseTimeout    = 5 * time.Second
+	IdleTimeout     = 300 * time.Second
 	// KeepAliveTime is the keep alive time period for TCP connection.
 	KeepAliveTime = 180 * time.Second
 	// DialTimeout is the timeout of dial.

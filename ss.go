@@ -645,3 +645,10 @@ func readSocksAddr(r io.Reader) (*gosocks5.Addr, error) {
 	addr.Port = binary.BigEndian.Uint16(b[:2])
 	return addr, err
 }
+
+func (c *shadowConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return fmt.Errorf("underlying %T does not support CloseWrite", c.Conn)
+}

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
+	//"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ginuerzh/gost"
+	json "github.com/titanous/json5"
 )
 
 var (

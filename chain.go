@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"syscall"
 	"time"
 
 	"github.com/go-log/log"
@@ -24,6 +23,17 @@ type Chain struct {
 	Interface  string
 	nodeGroups []*NodeGroup
 	route      []Node // nodes in the selected route
+	KeepAlive  bool
+	LocalAddr  string
+}
+
+// Clone 返回 chain 的浅拷贝：nodeGroups 依旧共享同一份 -F 节点池，
+func (c *Chain) Clone() *Chain {
+	if c == nil {
+		return &Chain{}
+	}
+	nc := *c
+	return &nc
 }
 
 // NewChain creates a proxy chain with a list of proxy nodes.
@@ -41,7 +51,12 @@ func NewChain(nodes ...Node) *Chain {
 func (c *Chain) newRoute(nodes ...Node) *Chain {
 	route := NewChain(nodes...)
 	route.isRoute = true
-	if !c.IsEmpty() {
+	//if !c.IsEmpty() {
+	// 修复当没有-F节点时不传递参数
+	if c != nil {
+		route.Retries = c.Retries
+		route.LocalAddr = c.LocalAddr
+		route.KeepAlive = c.KeepAlive
 		route.Interface = c.Interface
 		route.Mark = c.Mark
 	}
@@ -159,38 +174,41 @@ func (c *Chain) dialWithOptions(ctx context.Context, network, address string, op
 		}
 	}
 
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = DialTimeout
-	}
-
-	var controlFunction func(_ string, _ string, c syscall.RawConn) error = nil
-	if c.Mark > 0 {
-		controlFunction = func(_, _ string, cc syscall.RawConn) error {
-			return cc.Control(func(fd uintptr) {
-				ex := setSocketMark(int(fd), c.Mark)
-				if ex != nil {
-					log.Logf("net dialer set mark %d error: %s", c.Mark, ex)
-				} else {
-					// log.Logf("net dialer set mark %d success", options.Mark)
-				}
-			})
-		}
-	}
-
-	if c.Interface != "" {
-		controlFunction = func(_, _ string, cc syscall.RawConn) error {
-			return cc.Control(func(fd uintptr) {
-				err := setSocketInterface(int(fd), c.Interface)
-
-				if err != nil {
-					log.Logf("net dialer set interface %s error: %s", c.Interface, err)
-				}
-			})
-		}
-	}
-
 	if route.IsEmpty() {
+
+		timeout := options.Timeout
+		if timeout <= 0 {
+			timeout = DialTimeout
+		}
+
+		//var controlFunction func(_ string, _ string, c syscall.RawConn) error = nil
+		//if c.Mark > 0 {
+		//	controlFunction = func(_, _ string, cc syscall.RawConn) error {
+		//		return cc.Control(func(fd uintptr) {
+		//			ex := setSocketMark(int(fd), c.Mark)
+		//			if ex != nil {
+		//				log.Logf("net dialer set mark %d error: %s", c.Mark, ex)
+		//			} else if Debug {
+		//				log.Logf("net dialer set mark %d success", options.Mark)
+		//			}
+		//		})
+		//	}
+		//}
+
+		//if c.Interface != "" {
+		//	controlFunction = func(_, _ string, cc syscall.RawConn) error {
+		//		return cc.Control(func(fd uintptr) {
+		//			err := setSocketInterface(int(fd), c.Interface)
+
+		//			if err != nil {
+		//				log.Logf("net dialer set interface %s error: %s", c.Interface, err)
+		//			} else if Debug {
+		//				log.Logf("net dialer set interface %s success", c.Interface)
+		//			}
+		//		})
+		//	}
+		//}
+
 		switch network {
 		case "udp", "udp4", "udp6":
 			if address == "" {
@@ -198,12 +216,25 @@ func (c *Chain) dialWithOptions(ctx context.Context, network, address string, op
 			}
 		default:
 		}
-		d := &net.Dialer{
-			Timeout: timeout,
-			Control: controlFunction,
-			// LocalAddr: laddr, // TODO: optional local address
+
+		if Debug {
+			log.Logf("chain dial mark=%d", c.Mark)
+			log.Logf("chain dial localaddr=%s", c.LocalAddr)
+			log.Logf("chain dial interface=%s", c.Interface)
+			log.Logf("chain dial keepalive=%v", c.KeepAlive)
 		}
-		return d.DialContext(ctx, network, ipAddr)
+
+		d, err := NewCustomDialer(c.Mark, timeout, c.Interface, c.LocalAddr)
+		if err != nil {
+			log.Logf("chain init dialer failed: %v", err)
+			return nil, fmt.Errorf("chain init dialer failed: %v", err)
+		}
+
+		conn, err := d.DialContext(ctx, network, ipAddr)
+		if err != nil && c.KeepAlive {
+			tuneTCP(conn)
+		}
+		return conn, err
 	}
 
 	conn, err := route.getConn(ctx)

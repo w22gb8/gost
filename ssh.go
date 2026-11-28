@@ -730,7 +730,7 @@ type sshTunnelListener struct {
 }
 
 // SSHTunnelListener creates a Listener for SSH tunnel server.
-func SSHTunnelListener(addr string, config *SSHConfig) (Listener, error) {
+func SSHTunnelListener(addr string, config *SSHConfig, keepEnalbe bool) (Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -760,7 +760,8 @@ func SSHTunnelListener(addr string, config *SSHConfig) (Listener, error) {
 	sshConfig.AddHostKey(signer)
 
 	l := &sshTunnelListener{
-		Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
+		Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnalbe},
+		//Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
 		config:   sshConfig,
 		connChan: make(chan net.Conn, 1024),
 		errChan:  make(chan error, 1),

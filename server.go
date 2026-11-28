@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"fmt"
 	"github.com/go-log/log"
 )
 
@@ -103,19 +104,59 @@ type Listener interface {
 }
 
 func transport(rw1, rw2 io.ReadWriter) error {
-	errc := make(chan error, 1)
+	rw1 = newIdleRW(rw1)
+	rw2 = newIdleRW(rw2)
+
+	errc := make(chan error, 2)
 	go func() {
 		errc <- copyBuffer(rw1, rw2)
 	}()
-
 	go func() {
 		errc <- copyBuffer(rw2, rw1)
 	}()
 
-	if err := <-errc; err != nil && err != io.EOF {
-		return err
+	// 用于强制解除另一方向阻塞的兜底关闭
+	forceClose := func() {
+		if c, ok := rw1.(io.Closer); ok {
+			err := c.Close()
+			if Debug {
+				log.Logf("force close rw1: %T err=%v", rw1, err)
+			}
+		}
+		if c, ok := rw2.(io.Closer); ok {
+			err := c.Close()
+			if Debug {
+				log.Logf("force close rw2: %T err=%v", rw2, err)
+			}
+		}
 	}
 
+	var err2 error
+	err1 := <-errc
+
+	timer := time.NewTimer(CloseTimeout)
+	defer timer.Stop()
+
+	select {
+	case err2 = <-errc:
+		if Debug {
+			log.Logf("dualStream: both directions finished within grace period")
+		}
+		//forceClose()
+	case <-timer.C:
+		if Debug {
+			log.Logf("dualStream: grace period timeout, force closing to unblock the other side")
+		}
+		forceClose()
+		err2 = <-errc
+	}
+
+	if err1 != nil && err1 != io.EOF {
+		return err1
+	}
+	if err2 != nil && err2 != io.EOF {
+		return err2
+	}
 	return nil
 }
 
@@ -124,5 +165,146 @@ func copyBuffer(dst io.Writer, src io.Reader) error {
 	defer lPool.Put(buf)
 
 	_, err := io.CopyBuffer(dst, src, buf)
+
+	if cw, ok := dst.(closeWriter); ok {
+		err := cw.CloseWrite()
+		if Debug {
+			if err != nil {
+				log.Logf("CloseWrite failed: err=%v type=%T", err, dst)
+			} else {
+				log.Logf("CloseWrite success: type=%T", dst)
+			}
+		}
+	} else if Debug {
+		log.Logf("unsupported closeWriter: type=%T", dst)
+	}
 	return err
+}
+
+// 用作断言集合是否包含此能力
+type closeWriter interface {
+	CloseWrite() error
+}
+
+type deadlineRW interface {
+	SetReadDeadline(t time.Time) error
+	SetWriteDeadline(t time.Time) error
+}
+
+type idleRWCloseWriter struct {
+	*idleRW
+	cw closeWriter
+}
+
+func (i *idleRWCloseWriter) CloseWrite() error {
+	return i.cw.CloseWrite()
+}
+
+type idleRW struct {
+	dl                deadlineRW
+	rw                io.ReadWriter
+	closer            io.Closer
+	lastReadDeadline  time.Time
+	lastWriteDeadline time.Time
+}
+
+func newIdleRW(rw io.ReadWriter) io.ReadWriter {
+	dl, ok := rw.(deadlineRW)
+	if Debug {
+		if ok {
+			log.Logf("supported deadlineRW: type=%T", rw)
+		} else {
+			log.Logf("unsupported deadlineRW: type=%T", rw)
+		}
+	}
+	//if h, ok := rw.(*http2ReadWriter); ok {
+	//	if c, ok := h.Reader.(io.Closer); ok {
+	//		log.Logf("supported body close: type=%T", rw)
+	//		cl = c
+	//	}
+	//}
+	cl, ok := rw.(io.Closer)
+	if Debug {
+		if ok {
+			log.Logf("supported close: type=%T", rw)
+		} else {
+			log.Logf("unsupported close: type=%T", rw)
+		}
+	}
+	base := &idleRW{
+		rw:     rw,
+		dl:     dl,
+		closer: cl,
+	}
+
+	// 只有当底层确实支持 CloseWrite 时，才包上一层 idleRWCloseWriter
+	if cw, ok := rw.(closeWriter); ok {
+		if Debug {
+			log.Logf("supported closeWriter: type=%T", rw)
+		}
+		return &idleRWCloseWriter{idleRW: base, cw: cw}
+	} else if Debug {
+		log.Logf("unsupported closeWriter: type=%T", rw)
+	}
+
+	// 否则直接返回基础版。这样外部对它的 dst.(closeWriter) 断言就会安全地返回 false
+	return base
+}
+
+func (i *idleRW) Read(p []byte) (int, error) {
+	if i.dl != nil && IdleTimeout > 0 {
+		now := time.Now()
+		if now.Sub(i.lastReadDeadline) > RefreshInterval {
+			i.lastReadDeadline = now
+			//err := i.dl.SetReadDeadline(now.Add(IdleTimeout))
+			var err error
+			expiry := now.Add(IdleTimeout)
+			err = i.dl.SetReadDeadline(expiry)
+			errWrite := i.dl.SetWriteDeadline(expiry)
+			if err == nil && errWrite != nil {
+				err = errWrite
+			}
+			if Debug {
+				if err != nil {
+					log.Logf("SetReadDeadline failed: err=%v type=%T rw=%T", err, i.rw, i.dl)
+				} else {
+					log.Logf("SetReadDeadline success: type=%T rw=%T", i.rw, i.dl)
+				}
+			}
+		}
+	}
+	return i.rw.Read(p)
+}
+
+func (i *idleRW) Write(p []byte) (int, error) {
+	if i.dl != nil && IdleTimeout > 0 {
+		now := time.Now()
+		if now.Sub(i.lastWriteDeadline) > RefreshInterval {
+			i.lastWriteDeadline = now
+			//err := i.dl.SetWriteDeadline(now.Add(IdleTimeout))
+			var err error
+			expiry := now.Add(IdleTimeout)
+			err = i.dl.SetWriteDeadline(expiry)
+			errRead := i.dl.SetReadDeadline(expiry)
+			if err == nil && errRead != nil {
+				err = errRead
+			}
+			if Debug {
+				if err != nil {
+					log.Logf("SetWriteDeadline failed: err=%v type=%T rw=%T", err, i.rw, i.dl)
+				} else {
+					log.Logf("SetWriteDeadline success: type=%T rw=%T", i.rw, i.dl)
+				}
+			}
+		}
+	}
+	return i.rw.Write(p)
+}
+
+func (i *idleRW) Close() error {
+	if i.closer != nil {
+		return i.closer.Close()
+	} else {
+		return fmt.Errorf("%T does not support Close", i.rw)
+	}
 }

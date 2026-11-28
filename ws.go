@@ -356,7 +356,7 @@ type wsListener struct {
 }
 
 // WSListener creates a Listener for websocket proxy server.
-func WSListener(addr string, options *WSOptions) (Listener, error) {
+func WSListener(addr string, options *WSOptions, keepEnalbe bool) (Listener, error) {
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -394,7 +394,8 @@ func WSListener(addr string, options *WSOptions) (Listener, error) {
 	l.addr = ln.Addr()
 
 	go func() {
-		err := l.srv.Serve(tcpKeepAliveListener{ln})
+		err := l.srv.Serve(&customKeepAliveListener{Listener: ln, keepAlive: keepEnalbe})
+		//err := l.srv.Serve(tcpKeepAliveListener{ln})
 		if err != nil {
 			l.errChan <- err
 		}
@@ -453,7 +454,7 @@ type mwsListener struct {
 }
 
 // MWSListener creates a Listener for multiplex-websocket proxy server.
-func MWSListener(addr string, options *WSOptions) (Listener, error) {
+func MWSListener(addr string, options *WSOptions, keepEnable bool) (Listener, error) {
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -492,7 +493,8 @@ func MWSListener(addr string, options *WSOptions) (Listener, error) {
 	l.addr = ln.Addr()
 
 	go func() {
-		err := l.srv.Serve(tcpKeepAliveListener{ln})
+		err := l.srv.Serve(&customKeepAliveListener{Listener: ln, keepAlive: keepEnable})
+		//err := l.srv.Serve(tcpKeepAliveListener{ln})
 		if err != nil {
 			l.errChan <- err
 		}
@@ -572,7 +574,7 @@ type wssListener struct {
 }
 
 // WSSListener creates a Listener for websocket secure proxy server.
-func WSSListener(addr string, tlsConfig *tls.Config, options *WSOptions) (Listener, error) {
+func WSSListener(addr string, tlsConfig *tls.Config, options *WSOptions, keepEnable bool) (Listener, error) {
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -618,7 +620,8 @@ func WSSListener(addr string, tlsConfig *tls.Config, options *WSOptions) (Listen
 	l.addr = ln.Addr()
 
 	go func() {
-		err := l.srv.Serve(tls.NewListener(tcpKeepAliveListener{ln}, tlsConfig))
+		err := l.srv.Serve(tls.NewListener(&customKeepAliveListener{Listener: ln, keepAlive: keepEnable}, tlsConfig))
+		//err := l.srv.Serve(tls.NewListener(tcpKeepAliveListener{ln}, tlsConfig))
 		if err != nil {
 			l.errChan <- err
 		}
@@ -638,7 +641,7 @@ type mwssListener struct {
 }
 
 // MWSSListener creates a Listener for multiplex-websocket secure proxy server.
-func MWSSListener(addr string, tlsConfig *tls.Config, options *WSOptions) (Listener, error) {
+func MWSSListener(addr string, tlsConfig *tls.Config, options *WSOptions, keepEnable bool) (Listener, error) {
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -684,7 +687,8 @@ func MWSSListener(addr string, tlsConfig *tls.Config, options *WSOptions) (Liste
 	l.addr = ln.Addr()
 
 	go func() {
-		err := l.srv.Serve(tls.NewListener(tcpKeepAliveListener{ln}, tlsConfig))
+		err := l.srv.Serve(tls.NewListener(&customKeepAliveListener{Listener: ln, keepAlive: keepEnable}, tlsConfig))
+		//err := l.srv.Serve(tls.NewListener(tcpKeepAliveListener{ln}, tlsConfig))
 		if err != nil {
 			l.errChan <- err
 		}

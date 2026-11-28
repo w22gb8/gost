@@ -156,6 +156,19 @@ func (node *Node) GetBool(key string) bool {
 	return b
 }
 
+// GetBoolOrDefault converts node parameter value to bool with a default value.
+func (node *Node) GetBoolOrDefault(key string, defaultValue bool) bool {
+	val := node.Values.Get(key)
+	if val == "" {
+		return defaultValue
+	}
+	b, err := strconv.ParseBool(val)
+	if err != nil {
+		return defaultValue
+	}
+	return b
+}
+
 // GetInt converts node parameter value to int.
 func (node *Node) GetInt(key string) int {
 	n, _ := strconv.Atoi(node.Get(key))

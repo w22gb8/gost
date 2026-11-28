@@ -51,7 +51,7 @@ type obfsHTTPListener struct {
 }
 
 // ObfsHTTPListener creates a Listener for HTTP obfuscating tunnel server.
-func ObfsHTTPListener(addr string) (Listener, error) {
+func ObfsHTTPListener(addr string, keepEnable bool) (Listener, error) {
 	laddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -60,7 +60,8 @@ func ObfsHTTPListener(addr string) (Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &obfsHTTPListener{Listener: tcpKeepAliveListener{ln}}, nil
+	return &obfsHTTPListener{Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnable}}, nil
+	//return &obfsHTTPListener{Listener: tcpKeepAliveListener{ln}}, nil
 }
 
 func (l *obfsHTTPListener) Accept() (net.Conn, error) {
@@ -278,7 +279,7 @@ type obfsTLSListener struct {
 }
 
 // ObfsTLSListener creates a Listener for TLS obfuscating server.
-func ObfsTLSListener(addr string) (Listener, error) {
+func ObfsTLSListener(addr string, keepEnable bool) (Listener, error) {
 	laddr, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -287,7 +288,8 @@ func ObfsTLSListener(addr string) (Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &obfsTLSListener{Listener: tcpKeepAliveListener{ln}}, nil
+	return &obfsTLSListener{Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnable}}, nil
+	//return &obfsTLSListener{Listener: tcpKeepAliveListener{ln}}, nil
 }
 
 func (l *obfsTLSListener) Accept() (net.Conn, error) {
@@ -792,14 +794,15 @@ type obfs4Listener struct {
 }
 
 // Obfs4Listener creates a Listener for obfs4 server.
-func Obfs4Listener(addr string) (Listener, error) {
+func Obfs4Listener(addr string, keepEnable bool) (Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	l := &obfs4Listener{
 		addr:     addr,
-		Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
+		Listener: &customKeepAliveListener{Listener: ln, keepAlive: keepEnable},
+		//Listener: tcpKeepAliveListener{ln.(*net.TCPListener)},
 	}
 	return l, nil
 }
